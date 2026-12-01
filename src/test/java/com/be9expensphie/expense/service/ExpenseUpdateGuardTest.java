@@ -54,7 +54,7 @@ class ExpenseUpdateGuardTest {
     void setUp() {
         /* Only the two collaborators updateExpense reaches before the guard. */
         service = new ExpenseService(expenseRepo, householdMemberSummaryRepo,
-                null, null, null, null, null);
+                null, null, null, null);
 
         when(householdMemberSummaryRepo.findByUserIdAndHouseholdIdAndRemovedAtIsNull(USER_ID, HOUSEHOLD_ID))
                 .thenReturn(Optional.of(HouseholdMemberSummary.builder()

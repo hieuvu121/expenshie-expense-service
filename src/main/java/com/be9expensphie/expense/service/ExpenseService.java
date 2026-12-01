@@ -4,13 +4,18 @@ import com.be9expensphie.expense.dto.CursorDTO;
 import com.be9expensphie.expense.dto.ExpenseDTO.CreateExpenseRequestDTO;
 import com.be9expensphie.expense.dto.ExpenseDTO.CreateExpenseResponseDTO;
 import com.be9expensphie.expense.dto.SplitDTO.SplitRequestDTO;
+import com.be9expensphie.expense.domain.Split;
 import com.be9expensphie.expense.entity.ExpenseEntity;
 import com.be9expensphie.expense.entity.HouseholdMemberSummary;
 import com.be9expensphie.expense.enums.ExpenseStatus;
 import com.be9expensphie.common.enums.HouseholdRole;
 import com.be9expensphie.expense.enums.TimeRange;
-import com.be9expensphie.expense.outbox.OutboxWriter;
-import com.be9expensphie.expense.producer.ExpenseEventProducer;
+import com.be9expensphie.expense.domain.event.ExpenseApproved;
+import com.be9expensphie.expense.domain.event.ExpenseDomainEvent;
+import com.be9expensphie.expense.domain.event.ExpenseRejected;
+import com.be9expensphie.expense.domain.event.ExpenseUpdated;
+import com.be9expensphie.expense.domain.event.ResultWithDomainEvents;
+import com.be9expensphie.expense.producer.ExpenseDomainEventPublisher;
 import com.be9expensphie.expense.repository.ExpenseRepository;
 import com.be9expensphie.expense.repository.HouseholdMemberSummaryRepository;
 import com.be9expensphie.expense.validation.ExpenseValidation;
@@ -27,6 +32,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -38,8 +44,13 @@ public class ExpenseService {
     private final HouseholdMemberSummaryRepository householdMemberSummaryRepo;
     private final ExpenseValidation expenseValidation;
     private final CacheManager cacheManager;
-    private final ExpenseEventProducer expenseEventProducer;
-    private final OutboxWriter outbox;
+    /*
+     * Writes to the outbox inside the caller's transaction, never to Kafka
+     * directly: a rollback after the write -- a Redis eviction failing in
+     * acceptExpense, say -- must take the events with it, or settlement-service
+     * ends up holding debt for an approval that never happened.
+     */
+    private final ExpenseDomainEventPublisher eventPublisher;
     private final HouseholdMembershipCache membershipCache;
 
     private static final String AI_SUGGESTION = "ai_suggestion";
@@ -55,37 +66,27 @@ public class ExpenseService {
 
         expenseValidation.validateExpense(createRequest, householdId);
 
-        List<ExpenseEntity.Split> splits = createRequest.getSplits() == null
+        List<Split> splits = createRequest.getSplits() == null
                 ? null : toSplits(createRequest.getSplits());
 
-        ExpenseEntity expense = ExpenseEntity.createExpense(
+        ResultWithDomainEvents<ExpenseEntity, ExpenseDomainEvent> created = ExpenseEntity.createExpense(
                 householdId, createRequest.getAmount(), createRequest.getCurrency(),
                 createRequest.getDate(), createRequest.getCategory(), createRequest.getDescription(),
                 createRequest.getMethod(), splits,
                 member.getMemberId(), admin.getMemberId(),
                 member.getRole() == HouseholdRole.ROLE_ADMIN);
 
-        ExpenseEntity savedExpense = expenseRepo.save(expense);
-
         /*
-         * An admin's own expense skips PENDING and is APPROVED on the spot, and
-         * it has to say so. settlement-service reacts solely to
-         * EXPENSE_APPROVED, so announcing only EXPENSE_CREATED meant "APPROVED
-         * in expense_db" and "approved as far as settlement-service knows" were
-         * different predicates: an admin's expense produced no debt at all, and
-         * nothing reconciled the two. Every scenario in verify/ has to create
-         * expenses as a member to work around it.
+         * Saved first, published second: the id is IDENTITY-generated, and the
+         * publisher refuses an expense without one.
          *
-         * Both events go out, because they are different facts -- the expense
-         * exists, and it is approved -- and a consumer added later may care
-         * about either. EXPENSE_APPROVED also carries the websocket push that
-         * ExpenseEventProducer builds for approvals, so connected clients see a
-         * born-approved expense the same way they see an approval.
+         * An admin's own expense comes back with ExpenseApproved as well as
+         * ExpenseCreated. settlement-service reacts solely to EXPENSE_APPROVED,
+         * so a born-approved expense that announced only its creation produced
+         * no debt at all; the aggregate now raises the approval itself.
          */
-        recordEvents(savedExpense, "EXPENSE_CREATED");
-        if (savedExpense.getStatus() == ExpenseStatus.APPROVED) {
-            recordEvents(savedExpense, "EXPENSE_APPROVED");
-        }
+        ExpenseEntity savedExpense = expenseRepo.save(created.aggregate());
+        eventPublisher.publish(savedExpense, created.events());
 
         evictExpenseInRangeCaches(householdId, savedExpense.getStatus());
         evictCacheForAiSuggestion(householdId);
@@ -99,30 +100,10 @@ public class ExpenseService {
     // The transaction stays: it keeps the membership check and the page on one
     // pooled connection. Without it each would acquire its own.
     /* Null-safe per element: a null split is the aggregate's to reject, with its own message. */
-    private static List<ExpenseEntity.Split> toSplits(List<SplitRequestDTO> splits) {
+    private static List<Split> toSplits(List<SplitRequestDTO> splits) {
         return splits.stream()
-                .map(s -> s == null ? null : new ExpenseEntity.Split(s.getMemberId(), s.getAmount()))
+                .map(s -> s == null ? null : new Split(s.getMemberId(), s.getAmount()))
                 .toList();
-    }
-
-    /**
-     * Records the events for a state change in the outbox, inside the caller's
-     * transaction, instead of sending them to Kafka mid-transaction.
-     *
-     * acceptExpense is the case that made this necessary: it published and then
-     * ran three Redis cache evictions, still inside the transaction. Redis
-     * being unreachable rolled the expense back to PENDING while
-     * settlement-service had already consumed EXPENSE_APPROVED and written
-     * settlement rows -- debt for an approval that never happened. Now the
-     * events roll back with it.
-     */
-    private void recordEvents(ExpenseEntity expense, String eventType) {
-        String key = String.valueOf(expense.getHouseholdId());
-        ExpenseEventProducer.Outgoing outgoing = expenseEventProducer.build(expense, eventType);
-        outbox.write("expense-events", key, outgoing.expenseEvent());
-        if (outgoing.webSocketEvent() != null) {
-            outbox.write("websocket-events", key, outgoing.webSocketEvent());
-        }
     }
 
     @Transactional(readOnly = true)
@@ -181,13 +162,15 @@ public class ExpenseService {
         }
 
         /* An empty split list means "keep the splits", as it did before. */
-        List<ExpenseEntity.Split> splits = request.getSplits() == null || request.getSplits().isEmpty()
+        List<Split> splits = request.getSplits() == null || request.getSplits().isEmpty()
                 ? null : toSplits(request.getSplits());
 
-        expense.updateExpense(request.getAmount(), request.getCurrency(), request.getDate(),
-                request.getCategory(), request.getDescription(), request.getMethod(), splits);
+        Optional<ExpenseUpdated> updated = expense.updateExpense(request.getAmount(), request.getCurrency(),
+                request.getDate(), request.getCategory(), request.getDescription(), request.getMethod(), splits);
 
         ExpenseEntity savedExpense = expenseRepo.save(expense);
+        /* Empty when the edit changed nothing; publish is then a no-op. */
+        eventPublisher.publish(savedExpense, updated.stream().toList());
         evictCacheForAiSuggestion(householdId);
         return toDTO(savedExpense);
     }
@@ -197,10 +180,9 @@ public class ExpenseService {
         checkAdmin(householdId, userId);
 
         ExpenseEntity expense = findExpense(householdId, expenseId);
-        expense.approve();
+        ExpenseApproved approved = expense.approve();
         expenseRepo.save(expense);
-
-        recordEvents(expense, "EXPENSE_APPROVED");
+        eventPublisher.publish(expense, List.of(approved));
 
         evictCacheForAiSuggestion(householdId);
         evictExpenseInRangeCaches(householdId, ExpenseStatus.PENDING);
@@ -214,10 +196,9 @@ public class ExpenseService {
         checkAdmin(householdId, userId);
 
         ExpenseEntity expense = findExpense(householdId, expenseId);
-        expense.reject();
+        ExpenseRejected rejected = expense.reject();
         expenseRepo.save(expense);
-
-        recordEvents(expense, "EXPENSE_REJECTED");
+        eventPublisher.publish(expense, List.of(rejected));
 
         evictExpenseInRangeCaches(householdId, ExpenseStatus.PENDING);
         evictExpenseInRangeCaches(householdId, ExpenseStatus.REJECTED);

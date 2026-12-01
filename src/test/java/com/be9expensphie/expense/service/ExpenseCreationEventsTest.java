@@ -9,7 +9,7 @@ import com.be9expensphie.expense.enums.ExpenseStatus;
 import com.be9expensphie.common.enums.HouseholdRole;
 import com.be9expensphie.expense.enums.Method;
 import com.be9expensphie.expense.outbox.OutboxWriter;
-import com.be9expensphie.expense.producer.ExpenseEventProducer;
+import com.be9expensphie.expense.producer.ExpenseDomainEventPublisher;
 import com.be9expensphie.expense.repository.ExpenseRepository;
 import com.be9expensphie.expense.repository.HouseholdMemberSummaryRepository;
 import com.be9expensphie.expense.validation.ExpenseValidation;
@@ -96,8 +96,7 @@ class ExpenseCreationEventsTest {
     void setUp() {
         outbox = new RecordingOutbox();
         service = new ExpenseService(expenseRepo, membershipRepo,
-                new PassThroughValidation(), cacheManager, new ExpenseEventProducer(),
-                outbox, null);
+                new PassThroughValidation(), cacheManager, new ExpenseDomainEventPublisher(outbox), null);
 
         when(membershipRepo.findByHouseholdIdAndRoleAndRemovedAtIsNull(HOUSEHOLD_ID, HouseholdRole.ROLE_ADMIN))
                 .thenReturn(Optional.of(member(ADMIN_MEMBER, ADMIN_USER, HouseholdRole.ROLE_ADMIN)));
@@ -108,7 +107,7 @@ class ExpenseCreationEventsTest {
         when(membershipRepo.findAllById(any())).thenReturn(List.of());
 
         /*
-         * The entity is returned as-is, with an id, so recordEvents sees it.
+         * The entity is returned as-is, with an id, so the publisher accepts it.
          * Reflection stands in for the database generating it: the entity has
          * no setters.
          */
@@ -163,7 +162,7 @@ class ExpenseCreationEventsTest {
 
     /*
      * The websocket push is built for APPROVED and REJECTED only
-     * (ExpenseEventProducer.build), so a born-approved expense should reach
+     * (ExpenseDomainEventPublisher.handle), so a born-approved expense should reach
      * connected clients the same way an approval does.
      */
     @Test

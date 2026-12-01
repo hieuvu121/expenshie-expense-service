@@ -64,7 +64,7 @@ public class ExpenseService {
                 createRequest.getDate(), createRequest.getCategory(), createRequest.getDescription(),
                 createRequest.getMethod(), splits,
                 member.getMemberId(), admin.getMemberId(),
-                member.getRole() == HouseholdRole.ROLE_ADMIN);
+                member.getRole() == HouseholdRole.ROLE_ADMIN).aggregate();
 
         ExpenseEntity savedExpense = expenseRepo.save(expense);
 

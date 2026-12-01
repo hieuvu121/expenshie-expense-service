@@ -1,6 +1,12 @@
 package com.be9expensphie.expense.entity;
 
 import com.be9expensphie.expense.domain.Split;
+import com.be9expensphie.expense.domain.event.ExpenseApproved;
+import com.be9expensphie.expense.domain.event.ExpenseCreated;
+import com.be9expensphie.expense.domain.event.ExpenseDomainEvent;
+import com.be9expensphie.expense.domain.event.ExpenseRejected;
+import com.be9expensphie.expense.domain.event.ExpenseUpdated;
+import com.be9expensphie.expense.domain.event.ResultWithDomainEvents;
 import com.be9expensphie.expense.enums.ExpenseStatus;
 import com.be9expensphie.expense.enums.Method;
 import com.be9expensphie.expense.exception.InvalidExpenseStatusException;
@@ -8,12 +14,16 @@ import jakarta.persistence.*;
 import lombok.*;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 @Entity
@@ -118,14 +128,21 @@ public class ExpenseEntity {
         this.status=ExpenseStatus.APPROVED;
     }
 
-    public void approve(){
+    /*
+     * approve, reject and updateExpense return the event they raise rather
+     * than void, so the state change and its announcement cannot drift apart
+     * the way approve() and the service's separate recordEvents call could.
+     */
+    public ExpenseApproved approve(){
         checkStatus(ExpenseStatus.PENDING, "approve");
         this.status=ExpenseStatus.APPROVED;
+        return new ExpenseApproved(householdId, Instant.now());
     }
 
-    public void reject(){
+    public ExpenseRejected reject(){
         checkStatus(ExpenseStatus.PENDING, "reject");
         this.status=ExpenseStatus.REJECTED;
+        return new ExpenseRejected(householdId, Instant.now());
     }
 
     private void checkStatus(ExpenseStatus required, String action){
@@ -136,16 +153,34 @@ public class ExpenseEntity {
         }
     }
 
-    public static ExpenseEntity createExpense(Long householdId, BigDecimal amount, String currency,
-                                              LocalDate date, String category, String description,
-                                              Method method, List<Split> splits,
-                                              Long createdByMemberId, Long adminMemberId,
-                                              boolean createdByAdmin){
+    /*
+     * Returns the new expense with the events its creation raised: always
+     * ExpenseCreated, plus ExpenseApproved when it is born approved. The
+     * born-approved rule and its event now live in one place; the service used
+     * to re-check the status to decide whether to announce the approval.
+     *
+     * The expense has no id yet, so neither event names it. Publish only after
+     * save() -- AbstractAggregateDomainEventPublisher refuses otherwise.
+     */
+    public static ResultWithDomainEvents<ExpenseEntity, ExpenseDomainEvent> createExpense(
+            Long householdId, BigDecimal amount, String currency,
+            LocalDate date, String category, String description,
+            Method method, List<Split> splits,
+            Long createdByMemberId, Long adminMemberId,
+            boolean createdByAdmin){
         /* Validate first, so a half-built expense never exists. */
         requireValid(amount, currency, category, method, date, splits);
 
-        return createObject(householdId, amount, currency, date, category, description,
+        ExpenseEntity e = createObject(householdId, amount, currency, date, category, description,
                 method, splits, createdByMemberId, adminMemberId, createdByAdmin);
+
+        Instant now = Instant.now();
+        List<ExpenseDomainEvent> events = new ArrayList<>();
+        events.add(new ExpenseCreated(householdId, createdByMemberId, amount, currency, splits, now));
+        if (e.status == ExpenseStatus.APPROVED) {
+            events.add(new ExpenseApproved(householdId, now));
+        }
+        return new ResultWithDomainEvents<>(e, events);
     }
 
     /*
@@ -164,9 +199,14 @@ public class ExpenseEntity {
      * A null argument keeps the current value. The result is validated as a
      * whole, with the same rules as creation: changing only the amount must
      * still leave the splits summing to it.
+     *
+     * Returns the event only if something actually changed: resubmitting the
+     * current values is valid but is not an edit, and announcing it would tell
+     * consumers about a change that never happened.
      */
-    public void updateExpense(BigDecimal amount, String currency, LocalDate date, String category,
-                              String description, Method method, List<Split> splits){
+    public Optional<ExpenseUpdated> updateExpense(BigDecimal amount, String currency, LocalDate date,
+                                                  String category, String description, Method method,
+                                                  List<Split> splits){
         checkStatus(ExpenseStatus.PENDING, "edit");
 
         BigDecimal newAmount = amount != null ? amount : this.amount;
@@ -174,19 +214,33 @@ public class ExpenseEntity {
         LocalDate newDate = date != null ? date : this.date;
         String newCategory = category != null ? category : this.category;
         Method newMethod = method != null ? method : this.method;
+        String newDescription = description != null ? description : this.description;
         List<Split> newSplits = splits != null ? splits : currentSplits();
 
         requireValid(newAmount, newCurrency, newCategory, newMethod, newDate, newSplits);
+
+        /* compareTo, not equals: 100.0 and 100.00 are the same amount. */
+        boolean changed = newAmount.compareTo(this.amount) != 0
+                || !newCurrency.equals(this.currency)
+                || !newDate.equals(this.date)
+                || !newCategory.equals(this.category)
+                || newMethod != this.method
+                || !Objects.equals(newDescription, this.description)
+                || !sameSplits(newSplits, currentSplits());
+        if (!changed) {
+            return Optional.empty();
+        }
 
         this.amount = newAmount;
         this.currency = newCurrency;
         this.date = newDate;
         this.category = newCategory;
         this.method = newMethod;
-        if (description != null) {
-            this.description = description;
-        }
+        this.description = newDescription;
         replaceSplits(newSplits);
+
+        return Optional.of(new ExpenseUpdated(householdId, this.amount, this.currency,
+                newSplits, Instant.now()));
     }
 
     private static ExpenseEntity createObject(Long householdId, BigDecimal amount, String currency,
@@ -214,6 +268,28 @@ public class ExpenseEntity {
         return splitDetails.stream()
                 .map(d -> new Split(d.getMemberId(), d.getAmount()))
                 .toList();
+    }
+
+    /*
+     * Same members with the same amounts, in any order. Amounts compare by
+     * value, so a split resubmitted as 50.0 against a stored 50.00 is no change.
+     * Both lists are already validated: no null members, no duplicates.
+     */
+    private static boolean sameSplits(List<Split> a, List<Split> b){
+        if (a.size() != b.size()) {
+            return false;
+        }
+        Map<Long, BigDecimal> byMember = new HashMap<>();
+        for (Split s : b) {
+            byMember.put(s.memberId(), s.amount());
+        }
+        for (Split s : a) {
+            BigDecimal other = byMember.get(s.memberId());
+            if (other == null || other.compareTo(s.amount()) != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /*

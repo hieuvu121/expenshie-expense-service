@@ -1,6 +1,10 @@
 package com.be9expensphie.expense.entity;
 
 import com.be9expensphie.expense.domain.Split;
+import com.be9expensphie.expense.domain.event.ExpenseApproved;
+import com.be9expensphie.expense.domain.event.ExpenseCreated;
+import com.be9expensphie.expense.domain.event.ExpenseDomainEvent;
+import com.be9expensphie.expense.domain.event.ResultWithDomainEvents;
 import com.be9expensphie.expense.enums.ExpenseStatus;
 import com.be9expensphie.expense.enums.Method;
 import com.be9expensphie.expense.exception.InvalidExpenseStatusException;
@@ -120,7 +124,7 @@ class ExpenseEntityTest {
 
     private static ExpenseEntity create(BigDecimal amount, Method method, List<Split> splits, boolean byAdmin) {
         return ExpenseEntity.createExpense(HOUSEHOLD, amount, "AUD", LocalDate.of(2026, 9, 1),
-                "Food", "dinner", method, splits, CREATOR, ADMIN, byAdmin);
+                "Food", "dinner", method, splits, CREATOR, ADMIN, byAdmin).aggregate();
     }
 
     private static List<Split> halves() {
@@ -374,5 +378,87 @@ class ExpenseEntityTest {
                 .isInstanceOf(InvalidExpenseStatusException.class)
                 .hasMessageContaining("reject");
         assertThat(e.getStatus()).isEqualTo(status);
+    }
+
+    /* ---------- domain events ---------- */
+
+    private static ResultWithDomainEvents<ExpenseEntity, ExpenseDomainEvent> createWithEvents(boolean byAdmin) {
+        return ExpenseEntity.createExpense(HOUSEHOLD, money("100.00"), "AUD", LocalDate.of(2026, 9, 1),
+                "Food", "dinner", Method.EQUAL, halves(), CREATOR, ADMIN, byAdmin);
+    }
+
+    @Test
+    void aMembersExpenseRaisesOnlyCreated() {
+        var result = createWithEvents(false);
+
+        assertThat(result.events()).singleElement().isInstanceOfSatisfying(ExpenseCreated.class, c -> {
+            assertThat(c.householdId()).isEqualTo(HOUSEHOLD);
+            assertThat(c.createdByMemberId()).isEqualTo(CREATOR);
+            assertThat(c.amount()).isEqualByComparingTo("100.00");
+            assertThat(c.splits()).containsExactlyElementsOf(halves());
+        });
+    }
+
+    /* The born-approved rule raises its own approval; the service no longer has to check. */
+    @Test
+    void anAdminsExpenseRaisesCreatedThenApproved() {
+        var result = createWithEvents(true);
+
+        assertThat(result.events())
+                .extracting(Object::getClass)
+                .containsExactly(ExpenseCreated.class, ExpenseApproved.class);
+    }
+
+    @Test
+    void approveReturnsApproved() {
+        ExpenseEntity e = expense(ExpenseStatus.PENDING);
+
+        assertThat(e.approve().householdId()).isEqualTo(HOUSEHOLD);
+    }
+
+    @Test
+    void rejectReturnsRejected() {
+        ExpenseEntity e = expense(ExpenseStatus.PENDING);
+
+        assertThat(e.reject().householdId()).isEqualTo(HOUSEHOLD);
+    }
+
+    @Test
+    void anEditThatChangesSomethingRaisesUpdatedWithTheNewValues() {
+        ExpenseEntity e = pendingHundred();
+
+        var updated = e.updateExpense(money("120.00"), null, null, null, null, null,
+                List.of(new Split(11L, money("60.00")), new Split(12L, money("60.00"))));
+
+        assertThat(updated).hasValueSatisfying(u -> {
+            assertThat(u.amount()).isEqualByComparingTo("120.00");
+            assertThat(u.splits()).extracting(Split::amount)
+                    .allSatisfy(a -> assertThat(a).isEqualByComparingTo("60.00"));
+        });
+    }
+
+    @Test
+    void anEditWithOnlyNullsRaisesNothing() {
+        assertThat(pendingHundred().updateExpense(null, null, null, null, null, null, null)).isEmpty();
+    }
+
+    /*
+     * Resubmitting the current values, with a different scale and the splits
+     * in another order, is still no change.
+     */
+    @Test
+    void resubmittingTheCurrentValuesRaisesNothing() {
+        ExpenseEntity e = pendingHundred();
+
+        var updated = e.updateExpense(money("100.0"), "AUD", LocalDate.of(2026, 9, 1), "Food",
+                "dinner", Method.EQUAL,
+                List.of(new Split(12L, money("50.0")), new Split(11L, money("50"))));
+
+        assertThat(updated).isEmpty();
+    }
+
+    @Test
+    void changingOnlyTheDescriptionIsAnEdit() {
+        assertThat(pendingHundred().updateExpense(null, null, null, null, "lunch", null, null)).isPresent();
     }
 }

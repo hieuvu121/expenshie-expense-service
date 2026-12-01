@@ -37,7 +37,7 @@ public final class ExpenseFixtures {
                 LocalDate.of(2026, 9, 1), "Food", null, Method.EQUAL,
                 List.of(new Split(CREATOR_ID, new BigDecimal("50.00")),
                         new Split(ADMIN_ID, new BigDecimal("50.00"))),
-                CREATOR_ID, ADMIN_ID, false);
+                CREATOR_ID, ADMIN_ID, false).aggregate();
         ReflectionTestUtils.setField(e, "id", id);
         ReflectionTestUtils.setField(e, "status", status);
         return e;

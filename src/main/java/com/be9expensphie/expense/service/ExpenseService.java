@@ -4,6 +4,7 @@ import com.be9expensphie.expense.dto.CursorDTO;
 import com.be9expensphie.expense.dto.ExpenseDTO.CreateExpenseRequestDTO;
 import com.be9expensphie.expense.dto.ExpenseDTO.CreateExpenseResponseDTO;
 import com.be9expensphie.expense.dto.SplitDTO.SplitRequestDTO;
+import com.be9expensphie.expense.domain.Split;
 import com.be9expensphie.expense.entity.ExpenseEntity;
 import com.be9expensphie.expense.entity.HouseholdMemberSummary;
 import com.be9expensphie.expense.enums.ExpenseStatus;
@@ -55,7 +56,7 @@ public class ExpenseService {
 
         expenseValidation.validateExpense(createRequest, householdId);
 
-        List<ExpenseEntity.Split> splits = createRequest.getSplits() == null
+        List<Split> splits = createRequest.getSplits() == null
                 ? null : toSplits(createRequest.getSplits());
 
         ExpenseEntity expense = ExpenseEntity.createExpense(
@@ -99,9 +100,9 @@ public class ExpenseService {
     // The transaction stays: it keeps the membership check and the page on one
     // pooled connection. Without it each would acquire its own.
     /* Null-safe per element: a null split is the aggregate's to reject, with its own message. */
-    private static List<ExpenseEntity.Split> toSplits(List<SplitRequestDTO> splits) {
+    private static List<Split> toSplits(List<SplitRequestDTO> splits) {
         return splits.stream()
-                .map(s -> s == null ? null : new ExpenseEntity.Split(s.getMemberId(), s.getAmount()))
+                .map(s -> s == null ? null : new Split(s.getMemberId(), s.getAmount()))
                 .toList();
     }
 
@@ -181,7 +182,7 @@ public class ExpenseService {
         }
 
         /* An empty split list means "keep the splits", as it did before. */
-        List<ExpenseEntity.Split> splits = request.getSplits() == null || request.getSplits().isEmpty()
+        List<Split> splits = request.getSplits() == null || request.getSplits().isEmpty()
                 ? null : toSplits(request.getSplits());
 
         expense.updateExpense(request.getAmount(), request.getCurrency(), request.getDate(),

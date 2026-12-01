@@ -1,6 +1,6 @@
 package com.be9expensphie.expense.entity;
 
-import com.be9expensphie.expense.entity.ExpenseEntity.Split;
+import com.be9expensphie.expense.domain.Split;
 import com.be9expensphie.expense.enums.ExpenseStatus;
 import com.be9expensphie.expense.enums.Method;
 import com.be9expensphie.expense.exception.InvalidExpenseStatusException;

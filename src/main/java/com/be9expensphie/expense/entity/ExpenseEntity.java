@@ -1,5 +1,6 @@
 package com.be9expensphie.expense.entity;
 
+import com.be9expensphie.expense.domain.Split;
 import com.be9expensphie.expense.enums.ExpenseStatus;
 import com.be9expensphie.expense.enums.Method;
 import com.be9expensphie.expense.exception.InvalidExpenseStatusException;
@@ -134,8 +135,6 @@ public class ExpenseEntity {
                 action, id, status, required));
         }
     }
-
-    public record Split(Long memberId, BigDecimal amount){}
 
     public static ExpenseEntity createExpense(Long householdId, BigDecimal amount, String currency,
                                               LocalDate date, String category, String description,

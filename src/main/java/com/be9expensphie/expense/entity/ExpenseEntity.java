@@ -183,27 +183,6 @@ public class ExpenseEntity {
         return new ResultWithDomainEvents<>(e, events);
     }
 
-    /*
-     * Editing an approved expense silently diverged from the settlements
-     * derived from it at approval time. Amount and splits changed here,
-     * settlement_db kept the old figures, and nothing reconciled them --
-     * permanently, since no event was published. Publishing one would not
-     * have helped either: createSettlementsForExpense guards on
-     * existsByExpenseIdAndFromMemberId and would have skipped the correction,
-     * so the dedup guard and the correction were in direct conflict and the
-     * guard won.
-     *
-     * An approved expense is corrected by reversing it and posting a new one.
-     * See ExpenseReversalService.
-     *
-     * A null argument keeps the current value. The result is validated as a
-     * whole, with the same rules as creation: changing only the amount must
-     * still leave the splits summing to it.
-     *
-     * Returns the event only if something actually changed: resubmitting the
-     * current values is valid but is not an edit, and announcing it would tell
-     * consumers about a change that never happened.
-     */
     public Optional<ExpenseUpdated> updateExpense(BigDecimal amount, String currency, LocalDate date,
                                                   String category, String description, Method method,
                                                   List<Split> splits){

@@ -80,7 +80,7 @@ class ExpenseReversalServiceTest {
     void setUp() {
         outbox = new RecordingOutbox();
         ExpenseService expenseService = new ExpenseService(
-                expenseRepo, membershipRepo, null, null, null, null, null);
+                expenseRepo, membershipRepo, null, null, null, null);
         service = new ExpenseReversalService(expenseRepo, reversalRepo, expenseService, outbox);
     }
 

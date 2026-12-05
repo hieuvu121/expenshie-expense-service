@@ -1,5 +1,6 @@
 package com.be9expensphie.expense.service;
 
+import com.be9expensphie.expense.cache.CacheNames;
 import com.be9expensphie.expense.dto.CursorDTO;
 import com.be9expensphie.expense.dto.ExpenseDTO.CreateExpenseRequestDTO;
 import com.be9expensphie.expense.dto.ExpenseDTO.CreateExpenseResponseDTO;
@@ -20,8 +21,6 @@ import com.be9expensphie.expense.repository.ExpenseRepository;
 import com.be9expensphie.expense.repository.HouseholdMemberSummaryRepository;
 import com.be9expensphie.expense.validation.ExpenseValidation;
 import lombok.RequiredArgsConstructor;
-import org.springframework.cache.Cache;
-import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,18 +42,20 @@ public class ExpenseService {
     private final ExpenseRepository expenseRepo;
     private final HouseholdMemberSummaryRepository householdMemberSummaryRepo;
     private final ExpenseValidation expenseValidation;
-    private final CacheManager cacheManager;
     /*
      * Writes to the outbox inside the caller's transaction, never to Kafka
-     * directly: a rollback after the write -- a Redis eviction failing in
-     * acceptExpense, say -- must take the events with it, or settlement-service
-     * ends up holding debt for an approval that never happened.
+     * directly: a rollback after the write must take the events with it, or
+     * settlement-service ends up holding debt for an approval that never
+     * happened.
      */
     private final ExpenseDomainEventPublisher eventPublisher;
     private final HouseholdMembershipCache membershipCache;
 
-    private static final String AI_SUGGESTION = "ai_suggestion";
-    private static final String EXPENSE_IN_RANGE = "expense_in_range";
+    /*
+     * No cache eviction in this class. ExpenseCacheInvalidator evicts after
+     * commit, from the same domain events published here, so no method can
+     * forget to and none evicts before its change is visible.
+     */
 
     @Transactional
     public CreateExpenseResponseDTO createExpense(Long householdId, CreateExpenseRequestDTO createRequest, Long userId) {
@@ -88,8 +89,6 @@ public class ExpenseService {
         ExpenseEntity savedExpense = expenseRepo.save(created.aggregate());
         eventPublisher.publish(savedExpense, created.events());
 
-        evictExpenseInRangeCaches(householdId, savedExpense.getStatus());
-        evictCacheForAiSuggestion(householdId);
         return toDTO(savedExpense);
     }
 
@@ -171,7 +170,6 @@ public class ExpenseService {
         ExpenseEntity savedExpense = expenseRepo.save(expense);
         /* Empty when the edit changed nothing; publish is then a no-op. */
         eventPublisher.publish(savedExpense, updated.stream().toList());
-        evictCacheForAiSuggestion(householdId);
         return toDTO(savedExpense);
     }
 
@@ -184,10 +182,6 @@ public class ExpenseService {
         expenseRepo.save(expense);
         eventPublisher.publish(expense, List.of(approved));
 
-        evictCacheForAiSuggestion(householdId);
-        evictExpenseInRangeCaches(householdId, ExpenseStatus.PENDING);
-        evictExpenseInRangeCaches(householdId, ExpenseStatus.APPROVED);
-
         return toDTO(expense);
     }
 
@@ -199,13 +193,10 @@ public class ExpenseService {
         ExpenseRejected rejected = expense.reject();
         expenseRepo.save(expense);
         eventPublisher.publish(expense, List.of(rejected));
-
-        evictExpenseInRangeCaches(householdId, ExpenseStatus.PENDING);
-        evictExpenseInRangeCaches(householdId, ExpenseStatus.REJECTED);
-        evictCacheForAiSuggestion(householdId);
     }
 
-    @Cacheable(key = "#householdId + ':' + #status + ':' + #range", cacheNames = EXPENSE_IN_RANGE)
+    /* Key format must match ExpenseCacheInvalidator.rangeKey. */
+    @Cacheable(key = "#householdId + ':' + #status + ':' + #range", cacheNames = CacheNames.EXPENSE_IN_RANGE)
     @Transactional(readOnly = true)
     public List<CreateExpenseResponseDTO> getExpenseByPeriod(ExpenseStatus status, Long householdId, TimeRange range) {
         LocalDate now = LocalDate.now();
@@ -311,20 +302,6 @@ public class ExpenseService {
                 .orElseThrow(() -> new RuntimeException("Not a member of this household"));
         if (member.getRole() != HouseholdRole.ROLE_ADMIN) {
             throw new RuntimeException("Only admin can perform this action");
-        }
-    }
-
-    private void evictCacheForAiSuggestion(Long householdId) {
-        Cache cache = cacheManager.getCache(AI_SUGGESTION);
-        if (cache != null) cache.evict(String.valueOf(householdId));
-    }
-
-    private void evictExpenseInRangeCaches(Long householdId, ExpenseStatus changedStatus) {
-        Cache cache = cacheManager.getCache(EXPENSE_IN_RANGE);
-        if (cache == null) return;
-        for (TimeRange range : TimeRange.values()) {
-            cache.evict(householdId + ":" + changedStatus + ":" + range);
-            cache.evict(householdId + ":" + null + ":" + range);
         }
     }
 }

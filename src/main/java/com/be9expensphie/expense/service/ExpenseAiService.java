@@ -1,5 +1,6 @@
 package com.be9expensphie.expense.service;
 
+import com.be9expensphie.expense.cache.CacheNames;
 import com.be9expensphie.common.event.AiRequestEvent;
 import com.be9expensphie.common.event.AiRequestType;
 import com.be9expensphie.common.event.AiResponseEvent;
@@ -92,7 +93,7 @@ public class ExpenseAiService {
         }
     }
 
-    @Cacheable(key = "#householdId", cacheNames = "ai_suggestion")
+    @Cacheable(key = "#householdId", cacheNames = CacheNames.AI_SUGGESTION)
     public String getExpenseSuggestions(Long householdId, Long userId) {
         householdMemberSummaryRepo.findByUserIdAndHouseholdIdAndRemovedAtIsNull(userId, householdId)
                 .orElseThrow(() -> new RuntimeException("User is not in this household"));

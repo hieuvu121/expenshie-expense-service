@@ -21,7 +21,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
-import org.springframework.cache.CacheManager;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -59,7 +58,6 @@ class ExpenseCreationEventsTest {
 
     @Mock private ExpenseRepository expenseRepo;
     @Mock private HouseholdMemberSummaryRepository membershipRepo;
-    @Mock private CacheManager cacheManager;
 
     private RecordingOutbox outbox;
     private ExpenseService service;
@@ -96,7 +94,7 @@ class ExpenseCreationEventsTest {
     void setUp() {
         outbox = new RecordingOutbox();
         service = new ExpenseService(expenseRepo, membershipRepo,
-                new PassThroughValidation(), cacheManager, new ExpenseDomainEventPublisher(outbox), null);
+                new PassThroughValidation(), new ExpenseDomainEventPublisher(outbox, e -> { }), null);
 
         when(membershipRepo.findByHouseholdIdAndRoleAndRemovedAtIsNull(HOUSEHOLD_ID, HouseholdRole.ROLE_ADMIN))
                 .thenReturn(Optional.of(member(ADMIN_MEMBER, ADMIN_USER, HouseholdRole.ROLE_ADMIN)));

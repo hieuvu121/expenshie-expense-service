@@ -3,11 +3,14 @@ package com.be9expensphie.expense.service;
 import com.be9expensphie.common.event.ExpenseReversalDecided;
 import com.be9expensphie.common.event.ExpenseReversalRequested;
 import com.be9expensphie.common.event.ReversalOutcome;
+import com.be9expensphie.expense.domain.event.ExpenseDomainEvent;
+import com.be9expensphie.expense.domain.event.ExpenseReversalStarted;
 import com.be9expensphie.expense.entity.ExpenseEntity;
 import com.be9expensphie.expense.entity.ExpenseReversal;
 import com.be9expensphie.expense.enums.ReversalState;
 import com.be9expensphie.expense.exception.InvalidExpenseStatusException;
 import com.be9expensphie.expense.outbox.OutboxWriter;
+import com.be9expensphie.expense.producer.ExpenseDomainEventPublisher;
 import com.be9expensphie.expense.repository.ExpenseRepository;
 import com.be9expensphie.expense.repository.ExpenseReversalRepository;
 import lombok.RequiredArgsConstructor;
@@ -16,6 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -36,6 +40,7 @@ public class ExpenseReversalService {
     private final ExpenseReversalRepository reversalRepo;
     private final ExpenseService expenseService;
     private final OutboxWriter outbox;
+    private final ExpenseDomainEventPublisher eventPublisher;
 
     /**
      * Moves an approved expense into REVERSING and asks settlement-service.
@@ -59,7 +64,7 @@ public class ExpenseReversalService {
             return inFlight.get();
         }
 
-        expense.startReversal();
+        ExpenseReversalStarted started = expense.startReversal();
 
         Instant now = Instant.now();
         ExpenseReversal reversal = reversalRepo.save(ExpenseReversal.builder()
@@ -75,6 +80,13 @@ public class ExpenseReversalService {
 
         expenseRepo.save(expense);
 
+        /*
+         * Two different messages. The domain event announces the status
+         * change; the request is the command settlement-service answers. The
+         * request stays a direct outbox write because the sweep resends it
+         * with no status change, so there is no event to hang it on.
+         */
+        eventPublisher.publish(expense, List.of(started));
         publishRequest(reversal);
         log.info("Reversal {} requested for expenseId={}", reversal.getSagaId(), expenseId);
         return reversal;
@@ -106,9 +118,11 @@ public class ExpenseReversalService {
                 .orElseThrow(() -> new IllegalStateException(
                         "Reversal " + reversal.getSagaId() + " references a missing expense"));
 
+        /* Stays null on the FAILED paths: the expense's status did not move. */
+        ExpenseDomainEvent event = null;
         if (decision.getOutcome() == ReversalOutcome.ACCEPTED) {
             try{
-                expense.completeReversal();
+                event = expense.completeReversal();
                 reversal.complete();
                 log.info("Reversal {} completed for expenseId={}", reversal.getSagaId(), expense.getId());
             }catch (InvalidExpenseStatusException e) {
@@ -125,7 +139,7 @@ public class ExpenseReversalService {
         } else {
             /* THE COMPENSATION. A true inverse: straight back to APPROVED. */
             try {
-                expense.cancelReversal();
+                event = expense.cancelReversal();
                 reversal.cancel(decision.getReason());
                 log.info("Reversal {} refused for expenseId={}: {}",
                         reversal.getSagaId(), expense.getId(), decision.getReason());
@@ -141,6 +155,9 @@ public class ExpenseReversalService {
 
         expenseRepo.save(expense);
         reversalRepo.save(reversal);
+        if (event != null) {
+            eventPublisher.publish(expense, List.of(event));
+        }
     }
 
     /**

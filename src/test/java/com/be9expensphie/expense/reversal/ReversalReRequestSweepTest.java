@@ -44,7 +44,7 @@ class ReversalReRequestSweepTest {
         final List<String> republished = new ArrayList<>();
 
         RecordingReversalService() {
-            super(null, null, null, null);
+            super(null, null, null, null, null);
         }
 
         @Override

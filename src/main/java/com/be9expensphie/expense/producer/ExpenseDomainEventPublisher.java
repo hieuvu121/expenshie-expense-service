@@ -7,6 +7,9 @@ import com.be9expensphie.expense.domain.event.ExpenseApproved;
 import com.be9expensphie.expense.domain.event.ExpenseCreated;
 import com.be9expensphie.expense.domain.event.ExpenseDomainEvent;
 import com.be9expensphie.expense.domain.event.ExpenseRejected;
+import com.be9expensphie.expense.domain.event.ExpenseReversalCancelled;
+import com.be9expensphie.expense.domain.event.ExpenseReversalStarted;
+import com.be9expensphie.expense.domain.event.ExpenseReversed;
 import com.be9expensphie.expense.domain.event.ExpenseUpdated;
 import com.be9expensphie.expense.entity.ExpenseEntity;
 import com.be9expensphie.expense.outbox.OutboxWriter;
@@ -20,9 +23,11 @@ import java.util.List;
  * recordEvents(String).
  *
  * For each domain event it decides the wire eventType, builds the integration
- * events, picks the topics and key, and records them in the outbox. Topics,
- * key and the eventType strings are unchanged, so settlement-service -- which
- * acts on EXPENSE_APPROVED alone -- needs no change.
+ * events, picks the topics and key, and records them in the outbox. Topics
+ * and key are unchanged. settlement-service acts on EXPENSE_APPROVED alone, so
+ * the other eventTypes -- the reversal ones included -- reach it and are
+ * ignored. It needs none of them: on a reversal it decided first and voided
+ * its debts before expense-service heard back.
  *
  * The integration ExpenseEvent is a full snapshot built from the aggregate,
  * not from the domain event, which stays lean. That means this must run
@@ -62,11 +67,28 @@ public class ExpenseDomainEventPublisher
             case ExpenseUpdated e -> "EXPENSE_UPDATED";
             case ExpenseApproved e -> "EXPENSE_APPROVED";
             case ExpenseRejected e -> "EXPENSE_REJECTED";
+            case ExpenseReversalStarted e -> "EXPENSE_REVERSAL_STARTED";
+            case ExpenseReversed e -> "EXPENSE_REVERSED";
+            case ExpenseReversalCancelled e -> "EXPENSE_REVERSAL_CANCELLED";
         };
         outbox.write(EXPENSE_TOPIC, key, toExpenseEvent(expense, eventType));
 
-        /* Connected clients are pushed review outcomes only. */
-        if (event instanceof ExpenseApproved || event instanceof ExpenseRejected) {
+        /*
+         * Connected clients are pushed every status change: review outcomes
+         * and each step of a reversal. Creation and edits are not pushed, as
+         * before. A switch rather than instanceof so that a new event has to
+         * decide this too.
+         */
+        boolean pushToClients = switch (event) {
+            case ExpenseCreated e -> false;
+            case ExpenseUpdated e -> false;
+            case ExpenseApproved e -> true;
+            case ExpenseRejected e -> true;
+            case ExpenseReversalStarted e -> true;
+            case ExpenseReversed e -> true;
+            case ExpenseReversalCancelled e -> true;
+        };
+        if (pushToClients) {
             outbox.write(WEBSOCKET_TOPIC, key, toWebSocketEvent(expense, eventType));
         }
     }

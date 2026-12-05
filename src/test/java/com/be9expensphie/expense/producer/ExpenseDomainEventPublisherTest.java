@@ -7,6 +7,9 @@ import com.be9expensphie.expense.domain.event.ExpenseApproved;
 import com.be9expensphie.expense.domain.event.ExpenseCreated;
 import com.be9expensphie.expense.domain.event.ExpenseDomainEvent;
 import com.be9expensphie.expense.domain.event.ExpenseRejected;
+import com.be9expensphie.expense.domain.event.ExpenseReversalCancelled;
+import com.be9expensphie.expense.domain.event.ExpenseReversalStarted;
+import com.be9expensphie.expense.domain.event.ExpenseReversed;
 import com.be9expensphie.expense.domain.event.ExpenseUpdated;
 import com.be9expensphie.expense.entity.ExpenseEntity;
 import com.be9expensphie.expense.entity.ExpenseFixtures;
@@ -132,5 +135,37 @@ class ExpenseDomainEventPublisherTest {
         assertThatThrownBy(() -> publisher.publish(unsaved, List.of(new ExpenseApproved(HOUSEHOLD, NOW))))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(outbox.written).isEmpty();
+    }
+
+    /* ---------- reversal ---------- */
+
+    /*
+     * Every reversal step changes the status a client is looking at, so each
+     * is pushed. settlement-service gets them on expense-events too and ignores
+     * them: it decided the reversal before expense-service heard back.
+     */
+    @Test
+    void reversalStartedIsAnExpenseEventAndAPush() {
+        publish(ExpenseStatus.REVERSING, new ExpenseReversalStarted(HOUSEHOLD, NOW));
+
+        assertThat(topics()).containsExactly("expense-events", "websocket-events");
+        assertThat(onlyExpenseEvent().getEventType()).isEqualTo("EXPENSE_REVERSAL_STARTED");
+        assertThat(onlyExpenseEvent().getStatus()).isEqualTo("REVERSING");
+    }
+
+    @Test
+    void reversedIsAnExpenseEventAndAPush() {
+        publish(ExpenseStatus.REVERSED, new ExpenseReversed(HOUSEHOLD, NOW));
+
+        assertThat(topics()).containsExactly("expense-events", "websocket-events");
+        assertThat(onlyExpenseEvent().getEventType()).isEqualTo("EXPENSE_REVERSED");
+    }
+
+    @Test
+    void reversalCancelledIsAnExpenseEventAndAPush() {
+        publish(ExpenseStatus.APPROVED, new ExpenseReversalCancelled(HOUSEHOLD, NOW));
+
+        assertThat(topics()).containsExactly("expense-events", "websocket-events");
+        assertThat(onlyExpenseEvent().getEventType()).isEqualTo("EXPENSE_REVERSAL_CANCELLED");
     }
 }

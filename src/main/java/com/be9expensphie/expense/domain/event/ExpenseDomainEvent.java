@@ -15,7 +15,8 @@ import java.time.Instant;
  * the saved aggregate instead.
  */
 public sealed interface ExpenseDomainEvent
-        permits ExpenseCreated, ExpenseUpdated, ExpenseApproved, ExpenseRejected {
+        permits ExpenseCreated, ExpenseUpdated, ExpenseApproved, ExpenseRejected,
+                ExpenseReversalStarted, ExpenseReversed, ExpenseReversalCancelled {
 
     Long householdId();
 

@@ -1,5 +1,6 @@
 package com.be9expensphie.expense.service;
 
+import com.be9expensphie.common.event.ExpenseEvent;
 import com.be9expensphie.common.event.ExpenseReversalDecided;
 import com.be9expensphie.common.event.ReversalOutcome;
 import com.be9expensphie.expense.entity.ExpenseEntity;
@@ -11,6 +12,7 @@ import com.be9expensphie.expense.enums.Method;
 import com.be9expensphie.expense.enums.ReversalState;
 import com.be9expensphie.expense.exception.InvalidExpenseStatusException;
 import com.be9expensphie.expense.outbox.OutboxWriter;
+import com.be9expensphie.expense.producer.ExpenseDomainEventPublisher;
 import com.be9expensphie.expense.repository.ExpenseRepository;
 import com.be9expensphie.expense.repository.ExpenseReversalRepository;
 import com.be9expensphie.expense.repository.HouseholdMemberSummaryRepository;
@@ -81,7 +83,19 @@ class ExpenseReversalServiceTest {
         outbox = new RecordingOutbox();
         ExpenseService expenseService = new ExpenseService(
                 expenseRepo, membershipRepo, null, null, null, null);
-        service = new ExpenseReversalService(expenseRepo, reversalRepo, expenseService, outbox);
+        service = new ExpenseReversalService(expenseRepo, reversalRepo, expenseService, outbox,
+                new ExpenseDomainEventPublisher(outbox));
+    }
+
+    private List<Written> on(String topic) {
+        return outbox.written.stream().filter(w -> w.topic().equals(topic)).toList();
+    }
+
+    /* The eventType of each expense-events message, in order. */
+    private List<String> expenseEventTypes() {
+        return on("expense-events").stream()
+                .map(w -> ((ExpenseEvent) w.payload()).getEventType())
+                .toList();
     }
 
     private void callerIsAdmin() {
@@ -118,10 +132,11 @@ class ExpenseReversalServiceTest {
 
         assertThat(e.getStatus()).isEqualTo(ExpenseStatus.REVERSING);
         assertThat(saga.getState()).isEqualTo(ReversalState.AWAITING_SETTLEMENT);
-        assertThat(outbox.written).singleElement().satisfies(w -> {
-            assertThat(w.topic()).isEqualTo("expense-reversal-requests");
-            assertThat(w.key()).isEqualTo("42");
-        });
+        assertThat(on("expense-reversal-requests")).singleElement().satisfies(w ->
+                assertThat(w.key()).isEqualTo("42"));
+        /* The status change is announced as well, separately from the command. */
+        assertThat(expenseEventTypes()).containsExactly("EXPENSE_REVERSAL_STARTED");
+        assertThat(on("websocket-events")).hasSize(1);
     }
 
     @Test
@@ -170,6 +185,7 @@ class ExpenseReversalServiceTest {
 
         assertThat(e.getStatus()).isEqualTo(ExpenseStatus.REVERSED);
         assertThat(saga.getState()).isEqualTo(ReversalState.COMPLETED);
+        assertThat(expenseEventTypes()).containsExactly("EXPENSE_REVERSED");
     }
 
     /** The compensation: a true inverse, straight back to APPROVED. */
@@ -190,6 +206,7 @@ class ExpenseReversalServiceTest {
         assertThat(e.getStatus()).isEqualTo(ExpenseStatus.APPROVED);
         assertThat(saga.getState()).isEqualTo(ReversalState.CANCELLED);
         assertThat(saga.getFailureReason()).contains("already been settled");
+        assertThat(expenseEventTypes()).containsExactly("EXPENSE_REVERSAL_CANCELLED");
     }
 
     /*
@@ -213,6 +230,8 @@ class ExpenseReversalServiceTest {
         assertThat(saga.getState()).isEqualTo(ReversalState.FAILED);
         assertThat(saga.getFailureReason())
                 .contains("ACCEPTED", "[7]", "expected REVERSING");
+        /* The expense did not move, so it announces nothing. */
+        assertThat(outbox.written).isEmpty();
     }
 
     @Test
@@ -232,6 +251,7 @@ class ExpenseReversalServiceTest {
         assertThat(saga.getState()).isEqualTo(ReversalState.FAILED);
         assertThat(saga.getFailureReason())
                 .contains("REFUSED", "already settled", "expected REVERSING");
+        assertThat(outbox.written).isEmpty();
     }
 
     /*
@@ -251,6 +271,7 @@ class ExpenseReversalServiceTest {
         assertThat(saga.getState()).isEqualTo(ReversalState.COMPLETED);
         assertThat(saga.getFailureReason()).isNull();
         verify(expenseRepo, never()).save(any());
+        assertThat(outbox.written).isEmpty();
     }
 
     @Test

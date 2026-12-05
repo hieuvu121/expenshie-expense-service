@@ -58,7 +58,7 @@ class ExpenseDomainEventPublisherTest {
     @BeforeEach
     void setUp() {
         outbox = new RecordingOutbox();
-        publisher = new ExpenseDomainEventPublisher(outbox);
+        publisher = new ExpenseDomainEventPublisher(outbox, e -> { });
     }
 
     private void publish(ExpenseStatus status, ExpenseDomainEvent event) {

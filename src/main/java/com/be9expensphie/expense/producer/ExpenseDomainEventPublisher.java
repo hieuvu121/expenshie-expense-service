@@ -13,6 +13,7 @@ import com.be9expensphie.expense.domain.event.ExpenseReversed;
 import com.be9expensphie.expense.domain.event.ExpenseUpdated;
 import com.be9expensphie.expense.entity.ExpenseEntity;
 import com.be9expensphie.expense.outbox.OutboxWriter;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -48,8 +49,8 @@ public class ExpenseDomainEventPublisher
 
     private final OutboxWriter outbox;
 
-    public ExpenseDomainEventPublisher(OutboxWriter outbox) {
-        super(ExpenseEntity.class, ExpenseEntity::getId);
+    public ExpenseDomainEventPublisher(OutboxWriter outbox, ApplicationEventPublisher springEvents) {
+        super(ExpenseEntity.class, ExpenseEntity::getId, springEvents);
         this.outbox = outbox;
     }
 

@@ -18,7 +18,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
-import org.springframework.cache.CacheManager;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -46,7 +45,6 @@ class ExpenseStateChangeEventsTest {
 
     @Mock private ExpenseRepository expenseRepo;
     @Mock private HouseholdMemberSummaryRepository membershipRepo;
-    @Mock private CacheManager cacheManager;
 
     private final List<DomainEvent> written = new ArrayList<>();
     private ExpenseService service;
@@ -61,8 +59,8 @@ class ExpenseStateChangeEventsTest {
                 }
             }
         };
-        service = new ExpenseService(expenseRepo, membershipRepo, null, cacheManager,
-                new ExpenseDomainEventPublisher(outbox), null);
+        service = new ExpenseService(expenseRepo, membershipRepo, null,
+                new ExpenseDomainEventPublisher(outbox, e -> { }), null);
 
         when(membershipRepo.findByUserIdAndHouseholdIdAndRemovedAtIsNull(ADMIN_USER, HOUSEHOLD_ID))
                 .thenReturn(Optional.of(HouseholdMemberSummary.builder()

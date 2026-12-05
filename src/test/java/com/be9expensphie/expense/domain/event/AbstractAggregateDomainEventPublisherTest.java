@@ -9,19 +9,26 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /*
- * The base publisher's only rules: nothing to publish is a no-op, and an
- * aggregate without an id -- one not yet saved -- is refused before any event
- * reaches the subclass.
+ * The base publisher's rules: nothing to publish is a no-op, an aggregate
+ * without an id -- one not yet saved -- is refused before any event reaches
+ * the subclass or Spring, and each event goes to the subclass first and to
+ * Spring's in-process listeners second.
  */
 class AbstractAggregateDomainEventPublisherTest {
 
     private record Thing(Long id) {}
 
+    /* One log for both channels, so the test can see the order between them. */
     private static class Recording extends AbstractAggregateDomainEventPublisher<Thing, String> {
-        final List<String> handled = new ArrayList<>();
+        final List<String> handled;
 
         Recording() {
-            super(Thing.class, Thing::id);
+            this(new ArrayList<>());
+        }
+
+        private Recording(List<String> log) {
+            super(Thing.class, Thing::id, e -> log.add("spring:" + e));
+            this.handled = log;
         }
 
         @Override
@@ -36,7 +43,7 @@ class AbstractAggregateDomainEventPublisherTest {
 
         publisher.publish(new Thing(42L), List.of("a", "b"));
 
-        assertThat(publisher.handled).containsExactly("42:a", "42:b");
+        assertThat(publisher.handled).containsExactly("42:a", "spring:a", "42:b", "spring:b");
     }
 
     @Test

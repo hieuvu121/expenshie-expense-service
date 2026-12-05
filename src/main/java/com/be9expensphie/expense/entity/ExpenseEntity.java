@@ -5,6 +5,9 @@ import com.be9expensphie.expense.domain.event.ExpenseApproved;
 import com.be9expensphie.expense.domain.event.ExpenseCreated;
 import com.be9expensphie.expense.domain.event.ExpenseDomainEvent;
 import com.be9expensphie.expense.domain.event.ExpenseRejected;
+import com.be9expensphie.expense.domain.event.ExpenseReversalCancelled;
+import com.be9expensphie.expense.domain.event.ExpenseReversalStarted;
+import com.be9expensphie.expense.domain.event.ExpenseReversed;
 import com.be9expensphie.expense.domain.event.ExpenseUpdated;
 import com.be9expensphie.expense.domain.event.ResultWithDomainEvents;
 import com.be9expensphie.expense.enums.ExpenseStatus;
@@ -113,19 +116,27 @@ public class ExpenseEntity {
     @OneToMany(mappedBy = "expense", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<ExpenseSplitDetailsEntity> splitDetails = new ArrayList<>();
 
-    public void startReversal(){
+    /*
+     * The reversal steps return their event like approve() and reject() do.
+     * A refused step throws before any event exists, so the saga's FAILED path
+     * raises nothing on the expense -- correctly, since its status did not move.
+     */
+    public ExpenseReversalStarted startReversal(){
         checkStatus(ExpenseStatus.APPROVED, "start reversal");
         this.status=ExpenseStatus.REVERSING;
+        return new ExpenseReversalStarted(householdId, Instant.now());
     }
 
-    public void completeReversal(){
+    public ExpenseReversed completeReversal(){
         checkStatus(ExpenseStatus.REVERSING, "complete reversal");
         this.status=ExpenseStatus.REVERSED;
+        return new ExpenseReversed(householdId, Instant.now());
     }
 
-    public void cancelReversal(){
+    public ExpenseReversalCancelled cancelReversal(){
         checkStatus(ExpenseStatus.REVERSING, "cancel reversal");
         this.status=ExpenseStatus.APPROVED;
+        return new ExpenseReversalCancelled(householdId, Instant.now());
     }
 
     /*

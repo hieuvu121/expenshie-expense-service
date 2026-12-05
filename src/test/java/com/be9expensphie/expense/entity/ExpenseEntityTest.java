@@ -461,4 +461,21 @@ class ExpenseEntityTest {
     void changingOnlyTheDescriptionIsAnEdit() {
         assertThat(pendingHundred().updateExpense(null, null, null, null, "lunch", null, null)).isPresent();
     }
+
+    /* ---------- reversal events ---------- */
+
+    @Test
+    void startReversalReturnsStarted() {
+        assertThat(expense(ExpenseStatus.APPROVED).startReversal().householdId()).isEqualTo(HOUSEHOLD);
+    }
+
+    @Test
+    void completeReversalReturnsReversed() {
+        assertThat(expense(ExpenseStatus.REVERSING).completeReversal().householdId()).isEqualTo(HOUSEHOLD);
+    }
+
+    @Test
+    void cancelReversalReturnsCancelled() {
+        assertThat(expense(ExpenseStatus.REVERSING).cancelReversal().householdId()).isEqualTo(HOUSEHOLD);
+    }
 }
